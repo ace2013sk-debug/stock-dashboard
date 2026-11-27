@@ -1975,7 +1975,7 @@ function renderChartAuditDetail(chartId) {
   if(!datasets[state.datasetIndex]?.data?.[state.dataIndex]&&datasets[state.datasetIndex]?.data?.[state.dataIndex]!==0){
     state.datasetIndex=initial.datasetIndex;state.dataIndex=initial.dataIndex;state.page=0;
   }
-  const detail=buildChartAuditDetail(chartId,state.datasetIndex,state.dataIndex,chart.config.data,dashboardData);
+  const detail=buildChartAuditDetail(chartId,state.datasetIndex,state.dataIndex,chart.config.data,brokerScopedModel());
   const paged=paginateRows(detail.transactions,state.page);state.page=paged.page;
   const rows=paged.rows.map(row=>`<tr><td>${escapeHtml(row.date)}</td><td>${escapeHtml(row.name||row.code||'-')}</td><td>${escapeHtml(row.detail_type||row.type)}</td><td class="number">${tradeUnitPrice(row)}</td><td class="number">${fmtNumber(row.qty,4)}</td><td class="number">${fmtMoney((Number(row.amountKrw)||0)-(Number(row.feeKrw)||0)-(Number(row.taxKrw)||0),true)}</td></tr>`).join('');
   const bridge=detail.profitBridge?`<div class="chart-audit-note">실현 ${fmtMoney(detail.profitBridge.realized,true)} + 미실현 ${fmtMoney(detail.profitBridge.unrealized,true)} = 총손익 <b class="${signedClass(detail.profitBridge.total)}">${fmtMoney(detail.profitBridge.total,true)}</b> · ${detail.profitBridge.reconciled?'계산 일치':'계산 확인 필요'}</div>`:'';
@@ -1994,7 +1994,7 @@ function selectChartAudit(chartId,datasetIndex,dataIndex) {
   chartAuditState[chartId]={datasetIndex:Number(datasetIndex)||0,dataIndex:Number(dataIndex)||0,page:0};
   renderChartAuditDetail(chartId);
   if(chartId==='overviewBridge'){
-    const chart=chartRegistry[chartId],data=chart?.config?.data,state=chartAuditState[chartId],detail=buildChartAuditDetail(chartId,state.datasetIndex,state.dataIndex,data,dashboardData),equation=chartAuditCalculationText(detail),head=document.getElementById(chartId)?.closest?.('.chart-package')?.querySelector?.('.chart-audit-head');
+    const chart=chartRegistry[chartId],data=chart?.config?.data,state=chartAuditState[chartId],detail=buildChartAuditDetail(chartId,state.datasetIndex,state.dataIndex,data,brokerScopedModel()),equation=chartAuditCalculationText(detail),head=document.getElementById(chartId)?.closest?.('.chart-package')?.querySelector?.('.chart-audit-head');
     if(equation&&head){head.querySelector('.chart-audit-equation')?.remove();const node=document.createElement('div');node.className='chart-audit-equation';node.textContent=equation;head.appendChild(node);}
   }
 }
@@ -2031,11 +2031,29 @@ function createChart(id, config) {
   if(id==='overviewBridge'){
     const bridgeState=chartAuditState[id],bridgeChart=chartRegistry[id],bridgeData=bridgeChart?.config?.data;
     if(bridgeState&&bridgeData){
-      const bridgeDetail=buildChartAuditDetail(id,bridgeState.datasetIndex,bridgeState.dataIndex,bridgeData,dashboardData),equation=chartAuditCalculationText(bridgeDetail),head=document.getElementById(id)?.closest?.('.chart-package')?.querySelector?.('.chart-audit-head');
+      const bridgeDetail=buildChartAuditDetail(id,bridgeState.datasetIndex,bridgeState.dataIndex,bridgeData,brokerScopedModel()),equation=chartAuditCalculationText(bridgeDetail),head=document.getElementById(id)?.closest?.('.chart-package')?.querySelector?.('.chart-audit-head');
       if(equation&&head&&!head.querySelector('.chart-audit-equation')){const node=document.createElement('div');node.className='chart-audit-equation';node.textContent=equation;head.appendChild(node);}
     }
   }
   return chartRegistry[id];
+}
+// 선택한 증권사만 남긴 분석 모델. 전체 선택이면 원본을 그대로 쓴다.
+function brokerScopedModel() {
+  const model=dashboardData;
+  if(dashboardBrokerList().every(broker=>brokerMatches({broker}))) return model;
+  const pick=list=>(list||[]).filter(brokerMatches);
+  const ledger=pick(model.ledger),saleEvents=pick(model.saleEvents),categories=model.categorySecurities||{};
+  const monthlyProfitLoss=(model.monthlyProfitLoss||[]).map(({month})=>{
+    const inMonth=row=>String(row.date||'').startsWith(month);
+    const realizedProfit=saleEvents.filter(inMonth).reduce((sum,row)=>sum+(Number(row.profitKrw)||0),0);
+    const otherIncome=ledger.filter(row=>inMonth(row)&&monthlyAuditIncomeTypes.has(row.type)).reduce((sum,row)=>sum+(Number(row.amountKrw)||0)-(Number(row.feeKrw)||0)-(Number(row.taxKrw)||0),0);
+    return {month,realizedProfit,otherIncome,totalProfit:realizedProfit+otherIncome};
+  });
+  const total=key=>monthlyProfitLoss.reduce((sum,row)=>sum+row[key],0);
+  return {...model,ledger,saleEvents,monthlyProfitLoss,
+    contributions:pick(model.contributions),positions:pick(model.positions),allPositions:pick(model.allPositions),
+    categorySecurities:{...categories,holding:pick(categories.holding),sold:pick(categories.sold)},
+    summary:{...model.summary,realizedProfit:total('realizedProfit'),otherIncome:total('otherIncome'),transactionCount:ledger.length}};
 }
 function dashboardBrokerList() { return (dashboardData.summary?.brokers||[]).map(String).filter(Boolean); }
 function brokerMatches(item) {
@@ -2046,7 +2064,7 @@ function renderDashboardBrokerControls() {
   const brokers=dashboardBrokerList(),bar=document.getElementById('dashboardBrokerControls'),filters=document.getElementById('dashboardBrokerFilters');
   const transactionLine=document.getElementById('overviewTransactionLine');
   if(transactionLine&&bar&&transactionLine.parentElement!==bar&&typeof bar.appendChild==='function') bar.appendChild(transactionLine);
-  if(transactionLine) transactionLine.textContent=`${dashboardData.summary?.transactionCount||0}개 거래 · ${(dashboardData.summary?.brokers||[]).join(' + ')}`;
+  if(transactionLine) transactionLine.textContent=`${brokerScopedModel().summary?.transactionCount||0}개 거래 · ${brokers.filter(broker=>brokerMatches({broker})).join(' + ')}`;
   if(!bar||!filters||!brokers.length){bar?.classList.remove('visible');return;}
   bar.classList.add('visible');
   filters.innerHTML=brokers.map(broker=>`<button type="button" class="dashboard-broker-btn${selectedDashboardBrokers.has(broker)?' active':''}" data-dashboard-broker="${escapeHtml(broker)}">${escapeHtml(broker)}</button>`).join('');
@@ -2249,7 +2267,7 @@ function renderScopeStrip() {
 }
 function categoryPageData(pageName) {
   const stats=categoryStats(),label=categoryLabels.all,top=stats.positions.slice().sort((a,b)=>b.value-a.value)[0];
-  const holding=dashboardData.categorySecurities.holding,sold=dashboardData.categorySecurities.sold;
+  const scoped=brokerScopedModel(),holding=scoped.categorySecurities.holding,sold=scoped.categorySecurities.sold;
   const holdingValue=holding.reduce((sum,item)=>sum+item.value,0),soldValue=sold.reduce((sum,item)=>sum+item.value,0);
   const pageCopy={
     overview:{
@@ -2269,7 +2287,7 @@ function categoryPageData(pageName) {
     },
     monthlyProfit:{
       conclusion:'조회기간의 매도 확정손익과 배당·예탁금이용료·기타가환전차액입금을 월 단위로 함께 모았습니다.',
-      evidence:[`실현손익 ${fmtMoney(dashboardData.summary.realizedProfit)}`,`부대수익 ${fmtMoney(dashboardData.summary.otherIncome)}`,`합계 ${fmtMoney(dashboardData.summary.realizedProfit+dashboardData.summary.otherIncome)}`],
+      evidence:[`실현손익 ${fmtMoney(scoped.summary.realizedProfit)}`,`부대수익 ${fmtMoney(scoped.summary.otherIncome)}`,`합계 ${fmtMoney(scoped.summary.realizedProfit+scoped.summary.otherIncome)}`],
       actions:['막대는 구성요소, 선과 점은 그달의 월 합계입니다.','월을 누르면 그달의 주식 매매와 부대수익 RAW 원장을 확인합니다.']
     },
     timing:{
@@ -2327,7 +2345,7 @@ function renderContributionPriceChart(code,name) {
 function renderProfitContributionDetail() {
   const box=document.getElementById('overviewContributionDetail');
   if(!box)return;
-  const summary=profitContributionSummary(dashboardData.contributions||[]);
+  const scoped=brokerScopedModel(),summary=profitContributionSummary(scoped.contributions||[]);
   const totals=`<div class="contribution-totals"><div class="contribution-total"><small>총 이익 금액</small><strong class="positive">${fmtMoney(summary.totalProfit,true)}</strong></div><div class="contribution-total"><small>총 손실 금액</small><strong class="negative">${fmtMoney(-summary.totalLoss,true)}</strong></div></div>`;
   const contribution=summary.items.find(item=>
     positionIdentity(item)===selectedContributionCode||item.code===selectedContributionCode
@@ -2338,7 +2356,7 @@ function renderProfitContributionDetail() {
     return;
   }
   const category=categoryForPosition(contribution);
-  const detail=buildProfitContributionDetail(contribution,dashboardData.ledger,category,summary,dashboardData.saleEvents);
+  const detail=buildProfitContributionDetail(contribution,scoped.ledger,category,summary,scoped.saleEvents);
   const paged=paginateRows(detail.transactions,contributionPage);
   contributionPage=paged.page;
   const rows=paged.rows.map(row=>`<tr><td>${escapeHtml(row.date)}</td><td>${escapeHtml(row.broker||'')}</td><td>${escapeHtml(row.detail_type||row.type)}</td><td class="number">${fmtNumber(row.qty,4)}</td><td class="number">${tradeSidePrice(row,'매수')}</td><td class="number">${tradeSidePrice(row,'매도')}</td><td class="number">${fmtMoney(row.amountKrw,true)}</td><td class="number">${fmtMoney(row.feeKrw,true)}</td><td class="number">${fmtMoney(row.taxKrw,true)}</td></tr>`).join('');
@@ -2414,7 +2432,7 @@ function renderOverview() {
     if(title)title.textContent='보유자산 구성';
     if(subtitle)subtitle.textContent='평가금액 기준';
   }
-  const holding=dashboardData.categorySecurities.holding,sold=dashboardData.categorySecurities.sold;
+  const scoped=brokerScopedModel(),holding=scoped.categorySecurities.holding,sold=scoped.categorySecurities.sold;
   const holdingPrincipal=holding.reduce((sum,item)=>sum+item.principal,0),holdingValue=holding.reduce((sum,item)=>sum+item.value,0);
   const soldPrincipal=sold.reduce((sum,item)=>sum+item.principal,0),soldValue=sold.reduce((sum,item)=>sum+item.value,0);
   const bridgeHolding=overviewBridgeCategory==='sold'?{principal:0,value:0,profit:0}:{principal:holdingPrincipal,value:holdingValue,profit:holding.reduce((sum,item)=>sum+item.profit,0)};
@@ -2437,7 +2455,7 @@ function renderOverview() {
   // 사용자가 매도/보유 범위를 바꾸면 해당 범위로 자연스럽게 전환한다.
   const mixPositions=activeCategory==='all'?p.filter(x=>x.category==='holding'):p;
   createChart('overviewMix',{type:'doughnut',data:{labels:mixPositions.map(x=>`${x.category==='holding'?'보유':'매도'}·${x.name}`),datasets:[{data:mixPositions.map(x=>x.value),backgroundColor:colors,borderWidth:3,borderColor:'#fff'}]},options:{responsive:true,maintainAspectRatio:false,cutout:'62%',plugins:{legend:{position:'right',labels:{boxWidth:9,usePointStyle:true}},tooltip:{callbacks:{label:c=>`${c.label} ${fmtMoney(c.raw,true)}`}}}}});
-  const contributionSummary=profitContributionSummary(dashboardData.contributions||[]);
+  const contributionSummary=profitContributionSummary(scoped.contributions||[]);
   renderContributionCategoryControls();
   const categoryOrder={holding:0,sold:1};
   const c=contributionSummary.items.filter(x=>contributionCategorySelection.has(categoryForPosition(x))).map(x=>{const category=categoryForPosition(x);return {...x,category,name:`${category==='holding'?'보유':'매도'}·${x.name}`};}).sort((a,b)=>{
@@ -2541,7 +2559,7 @@ function renderWatchlist() {
   });
   if(stats.latest){const latestIndex=rows.findIndex(row=>row.date===stats.latest.date);if(latestIndex>=0){const chartLatestIndex=latestIndex+chartOffset;annualLabels[chartLatestIndex]=watchlistPriceText(stats.latest.close,currency);yearNotes.push({index:chartLatestIndex,text:`${watchlistYears.length?'선택 연도 최신 종가':'분석 요청일 종가'} · ${stats.latest.date} · ${watchlistPriceText(stats.latest.close,currency)}`,kind:'latest'});}}
   const tradeNotesByKey=new Map();
-  (dashboardData.ledger||[]).forEach(item=>{
+  (brokerScopedModel().ledger||[]).forEach(item=>{
     const type=String(item.type||''),side=type.includes('매수')?'buy':(type.includes('매도')?'sell':'');
     if(!side||tickerForCode(String(item.code||''))!==tickerForCode(String(code||'')))return;
     const key=`${item.date}:${side}`;
@@ -2607,7 +2625,7 @@ function renderRealized() {
   document.getElementById('salesPager').innerHTML=pagerMarkup('sales',pagedSales);
 }
 function renderMonthlyProfit() {
-  const rows=dashboardData.monthlyProfitLoss||[];
+  const rows=brokerScopedModel().monthlyProfitLoss||[];
   const colorForValue=(value,opacity)=>Number(value)>=0
     ?`rgba(22,163,74,${opacity})`
     :`rgba(253,29,29,${opacity})`;
