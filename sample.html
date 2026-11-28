@@ -3351,6 +3351,48 @@ var STRONG = /얼마|몇\s*(건|번|회|원|개|위)|건수|합계|총액|평균
     return { labels: labels, keys: keys };
   }
 
+
+  /* ---- 자주 하는 질문: 실제 데이터 기반 질문·답변·차트로 치환 ---- */
+  var pendingChart = null;
+  function whereOf(oa) {
+    if (typeof oa !== 'string') return '';
+    var t = oa.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), m = /^(.{12,110}?[.!?])(\s|$)/.exec(t);
+    return m ? m[1] : t.slice(0, 100);
+  }
+  function faqify(arr, specs, o) {
+    o = o || {};
+    specs.forEach(function (sp) {
+      var it = arr[sp.i]; if (!it || it.__fq) return; it.__fq = 1;
+      var oq = it.q, oa = it.a;
+      var memo = null, memoT = 0;
+      function run() {
+        if (memo && Date.now() - memoT < 400) return memo.r;
+        var r = null;
+        try {
+          if (sp.custom) r = sp.custom();
+          else { var q = typeof sp.ask === 'function' ? sp.ask() : sp.ask, e = sp.eng(); if (q) { var t = e.answer(q); if (t && !/찾지 못|이해하지 못/.test(t.split('\n')[0]) && !/해당 데이터가 없습니다\.?\s*$/.test(t.split('\n')[0])) { var dq = null; try { dq = sp.disp && sp.disp(); } catch (e2) { dq = null; } r = { q: dq || q, t: t, c: e.lastChart }; } } }
+        } catch (err) { r = null; }
+        memo = { r: r }; memoT = Date.now(); return r;
+      }
+      function html(x) { return String(x).replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }).replace(/\n/g, '<br>'); }
+      Object.defineProperty(it, 'q', { configurable: true, get: function () { var r = run(); return r ? r.q : oq; } });
+      Object.defineProperty(it, 'a', { configurable: true, get: function () {
+        var r = run(); if (!r) return oa; pendingChart = r.c || null;
+        var tail = sp.noTail ? '' : whereOf(oa), txt = r.t + (tail ? '\n\n▶ 화면 안내: ' + tail : '');
+        return o.html ? html(txt) : txt;
+      } });
+    });
+  }
+  function watch(el, sel) {
+    if (!el || el.__qaw || typeof MutationObserver === 'undefined') return; el.__qaw = 1;
+    new MutationObserver(function (ms) {
+      if (!pendingChart) return;
+      var last = null;
+      ms.forEach(function (m) { for (var i = 0; i < m.addedNodes.length; i++) { var n = m.addedNodes[i]; if (n.nodeType === 1 && !n.classList.contains('qa-chart') && (!sel || (n.matches && n.matches(sel)))) last = n; } });
+      if (last) { var c = pendingChart; pendingChart = null; attach(last, c); if (el.scrollTop != null) el.scrollTop = el.scrollHeight; }
+    }).observe(el, { childList: true });
+  }
+
   var GENERIC = { '매수': 1, '매도': 1, '매매': 1, '미분류': 1, '기타': 1, '미기재': 1, '미지정': 1, '체크': 1, '카드': 1, '전체': 1, '이체': 1, '수입': 1, '지출': 1, '저축': 1, '잔액': 1, '합계': 1 };
 
   /* ---- 공통 파서 ---- */
@@ -3706,29 +3748,35 @@ var STRONG = /얼마|몇\s*(건|번|회|원|개|위)|건수|합계|총액|평균
       return lines.join('\n') + ftr;
     }
 
+    var namedMap = {};
     function autoExamples() {
       var R = getRows(); if (!R.length) return null;
-      var ix = buildIndex(R), Y = ix.maxY, M = ix.maxM, pm = prevMonth(Y, M), K = defKind, kname = kn[K] || '지출', out = [];
+      var ix = buildIndex(R), Y = ix.maxY, M = ix.maxM, pm = prevMonth(Y, M), K = defKind, kname = kn[K] || '지출', out = [], nm = {};
+      function P(k, q) { out.push(q); nm[k] = q; }
       function tops(dim) {
         var s = {}; R.forEach(function (r) { if (r.kind !== K || r.y !== Y) return; var v = r[dim]; if (!v) return; s[v] = (s[v] || 0) + Math.abs(r.amt); });
         return Object.keys(s).filter(function (v) { var c = core(v); return c.length >= 2 && !GENERIC[c] && !/^\d+$/.test(c); }).sort(function (a, b) { return s[b] - s[a]; });
       }
       var c1 = tops('c1'), pt = tops('party'), pay = tops('pay'), ow = tops('owner');
       var ymA = pm[0] !== Y ? pm[0] + '년 ' + pm[1] + '월' : Y + '년 ' + pm[1] + '월';
-      out.push(Y + '년 ' + M + '월 ' + kname + '은 얼마인가요?');
-      out.push(ymA + ' 대비 ' + M + '월 ' + kname + ' 증감은?');
-      out.push(Y + '년 월별 ' + kname + ' 추이');
-      out.push(Y + '년 ' + kname + ' 많은 ' + dn.c1 + ' TOP 5');
-      if (c1[0]) out.push(Y + '년 ' + M + '월 ' + strip(c1[0]) + ' ' + kname + '은?');
-      if (c1[1]) out.push(strip(c1[1]) + ' ' + Y + '년 월별 추이');
-      if (pt[0]) out.push(strip(pt[0]) + ' ' + Y + '년 ' + kname + ' 내역 보여줘');
-      if (pay[0]) out.push(Y + '년 ' + (/카드/.test(dn.pay) ? '카드' : (/결제수단/.test(dn.pay) ? '결제수단' : (/증권사/.test(dn.pay) ? '증권사' : dn.pay))) + '별 ' + kname + ' 비중');
-      if (ow.length > 1) out.push(Y + '년 ' + strip(ow[0]) + ' ' + kname + ' 합계는?');
-      out.push(Y + '년 ' + M + '월 가장 큰 거래는?');
-      out.push(Y + '년 ' + M + '월 일평균 ' + kname + '은?');
-      if (cfg.hasIncome !== false) out.push(Y + '년 ' + M + '월 저축은 얼마인가요?');
-      if (ix.years.indexOf(Y - 1) > -1) out.push((Y - 1) + '년과 ' + Y + '년 ' + kname + ' 비교');
-      out.push(Y + '년 요일별 ' + kname);
+      P('month', Y + '년 ' + M + '월 ' + kname + '은 얼마인가요?');
+      P('cmp', ymA + ' 대비 ' + M + '월 ' + kname + ' 증감은?');
+      P('trend', Y + '년 월별 ' + kname + ' 추이');
+      P('top', Y + '년 ' + kname + ' 많은 ' + dn.c1 + ' TOP 5');
+      if (c1[0]) P('c1month', Y + '년 ' + M + '월 ' + strip(c1[0]) + ' ' + kname + '은?');
+      if (c1[1]) P('c1trend', strip(c1[1]) + ' ' + Y + '년 월별 추이');
+      if (pt[0]) P('party', strip(pt[0]) + ' ' + Y + '년 ' + kname + ' 내역 보여줘');
+      if (pay[0]) P('pay', Y + '년 ' + (/카드/.test(dn.pay) ? '카드' : (/결제수단/.test(dn.pay) ? '결제수단' : (/증권사/.test(dn.pay) ? '증권사' : dn.pay))) + '별 ' + kname + ' 비중');
+      if (ow.length > 1) P('owner', Y + '년 ' + strip(ow[0]) + ' ' + kname + ' 합계는?');
+      P('big', Y + '년 ' + M + '월 가장 큰 거래는?');
+      P('avg', Y + '년 ' + M + '월 일평균 ' + kname + '은?');
+      if (cfg.hasIncome !== false) P('save', Y + '년 ' + M + '월 저축은 얼마인가요?');
+      if (ix.years.indexOf(Y - 1) > -1) P('yoy', (Y - 1) + '년과 ' + Y + '년 ' + kname + ' 비교');
+      P('dow', Y + '년 요일별 ' + kname);
+      P('cnt', Y + '년 ' + M + '월 ' + kname + ' 건수는?');
+      P('yearsum', Y + '년 ' + kname + ' 합계는?');
+      P('mavg', Y + '년 월평균 ' + kname + '은?');
+      namedMap = nm;
       return out;
     }
     function helpText() {
@@ -3754,7 +3802,7 @@ var STRONG = /얼마|몇\s*(건|번|회|원|개|위)|건수|합계|총액|평균
       if (t) { try { self.lastChart = buildChart(t, getRows()); } catch (e) { self.lastChart = null; } }
       return t;
     }
-    var self = { answer: answer, helpText: helpText, examples: function () { return autoExamples() || cfg.examples || []; }, lastChart: null };
+    var self = { answer: answer, helpText: helpText, named: function () { autoExamples(); return namedMap; }, examples: function () { return autoExamples() || cfg.examples || []; }, lastChart: null };
     return self;
   }
 
@@ -3896,7 +3944,11 @@ var STRONG = /얼마|몇\s*(건|번|회|원|개|위)|건수|합계|총액|평균
       out.push(Y + '년 지출이 큰 항목 TOP 5');
       return out;
     }
-    var rself = { answer: null, helpText: helpText, lastChart: null };
+    function matches(raw, minLen) {
+      var d; try { d = load(); } catch (e) { return false; } var qq = String(raw || '').replace(/[^가-힣A-Za-z0-9&]/g, '');
+      return d.items.some(function (it) { return it.keys.some(function (k) { return k.length >= (minLen || 2) && qq.indexOf(k) > -1; }); });
+    }
+    var rself = { answer: null, helpText: helpText, matches: matches, lastChart: null };
     function buildChartR(t) {
       var c = chartFromText(t); if (c) return c;
       if (!rctx || !rctx.items || !rctx.items.length) return null;
@@ -3912,7 +3964,7 @@ var STRONG = /얼마|몇\s*(건|번|회|원|개|위)|건수|합계|총액|평균
     };
     return rself;
   }
-  return { create: create, createReview: createReview, won: won, chartFromText: chartFromText, chartSVG: chartSVG, attach: attach, short: short, util: { parse: parse, periodsOf: periodsOf, prevMonth: prevMonth, tokensOf: tokensOf, core: core, strip: strip, HOWTO: HOWTO, STRONG: STRONG } };
+  return { create: create, createReview: createReview, won: won, chartFromText: chartFromText, chartSVG: chartSVG, attach: attach, faqify: faqify, watch: watch, setPending: function (c) { pendingChart = c || null; }, short: short, util: { jo: jo, parse: parse, periodsOf: periodsOf, prevMonth: prevMonth, tokensOf: tokensOf, core: core, strip: strip, HOWTO: HOWTO, STRONG: STRONG } };
 })();
 
 /* ===== 4번 모두의 주식 전용 계산 엔진(StockQA) ===== */
@@ -4037,6 +4089,7 @@ var StockQA = (function () {
       }
       return null;
     }
+    var namedStock = {};
     function examples() {
       var d = D(), ms = months(), out = [];
       var Y = ms.length ? +ms[ms.length - 1].slice(0, 4) : 0, M = ms.length ? +ms[ms.length - 1].slice(5, 7) : 0;
@@ -4046,14 +4099,16 @@ var StockQA = (function () {
       var nm = pos[0] && (pos[0].name || pos[0].symbol); if (nm) nm = String(nm).split(' · ')[0];
       if (!nm) { var cs = (d.contributions || [])[0]; nm = cs && cs.name.split(' · ')[0]; }
       var brokers = (d.summary && d.summary.brokers) || [];
-      out.push('총 평가금액과 수익률은?', '실현손익과 평가손익은?', '승률과 손익비는?', '수수료와 세금은 얼마인가요?', '포트폴리오 집중도는?');
-      if (nm) out.push(nm + ' 평가금액과 수익률');
-      out.push('수익률 낮은 종목 TOP 3', '평가금액이 큰 종목 TOP 5', '실현손익이 큰 종목은?');
-      if (Y) out.push(Y + '년 월별 실현손익 추이', Y + '년 ' + M + '월 실현손익은?');
-      if (lastBuy) out.push(lastBuy.y + '년 ' + lastBuy.m + '월 매수 금액은?');
-      if (lastSell) out.push(lastSell.y + '년 ' + lastSell.m + '월 가장 큰 매도 거래는?');
-      out.push('매수 건수는 몇 건인가요?');
-      if (brokers.length) out.push(brokers[0] + ' 매수 금액은?');
+      var nmm = {}; function P(k, q) { out.push(q); nmm[k] = q; }
+      P('total', '총 평가금액과 수익률은?'); P('pnl', '실현손익과 평가손익은?'); P('win', '승률과 손익비는?'); P('fee', '수수료와 세금은 얼마인가요?'); P('conc', '포트폴리오 집중도는?');
+      if (nm) P('stock', nm + ' 평가금액과 수익률');
+      P('low', '수익률 낮은 종목 TOP 3'); P('big', '평가금액이 큰 종목 TOP 5'); P('real', '실현손익이 큰 종목은?');
+      if (Y) { P('ptrend', Y + '년 월별 실현손익 추이'); P('pmonth', Y + '년 ' + M + '월 실현손익은?'); }
+      if (lastBuy) P('buy', lastBuy.y + '년 ' + lastBuy.m + '월 매수 금액은?');
+      if (lastSell) P('sell', lastSell.y + '년 ' + lastSell.m + '월 가장 큰 매도 거래는?');
+      P('cnt', '매수 건수는 몇 건인가요?');
+      if (brokers.length) P('broker', brokers[0] + ' 매수 금액은?');
+      namedStock = nmm;
       return out;
     }
     function help() { return '현재 불러온 거래 데이터로 직접 계산해 답변합니다. 이렇게 물어보세요.\n' + examples().map(function (e) { return '· ' + e; }).join('\n'); }
@@ -4079,7 +4134,7 @@ var StockQA = (function () {
       if (m) { var n = function (x) { return Number(x.replace(/,/g, '')); }; return { type: 'bar', title: '손익 구성', labels: ['평가손익', '실현손익', '총기여'], values: [n(m[2]), n(m[3]), n(m[4])], unit: '원', hi: 2 }; }
       return null;
     }
-    var self = { answer: null, helpText: help, examples: examples, lastChart: null };
+    var self = { answer: null, helpText: help, examples: examples, named: function () { examples(); return namedStock; }, lastChart: null };
     self.answer = function (raw) {
       self.lastChart = null; led.lastChart = null; var t = answerCore(raw);
       if (t) { try { self.lastChart = led.lastChart || LedgerQA.chartFromText(t) || sumChart(t) || detailChart(t); } catch (e) { self.lastChart = null; } }
@@ -4166,6 +4221,7 @@ function __ph(){try{var i=document.getElementById('cbInput');if(i)i.placeholder=
     {q:'위험과 변동성은 어디서 확인하나요?',k:['위험','변동성','낙폭','효율성','리스크'],v:'risk',a:'<b>위험 및 효율성</b>에서 변동성과 최대낙폭, 누적 거래비용을 봐요. 효율성 점수는 공식 위험등급이 아닌 내부 참고점수예요. 계산법은 <b>위험지표 로직</b>에 있어요.'},
     {q:'시장(KOSPI·NASDAQ)과 내 수익률은 어떻게 비교하나요?',k:['시장','벤치마크','kospi','nasdaq','지수','비교'],v:'benchmark',a:'<b>벤치마크 비교</b>에서 KOSPI와 NASDAQ-100을 시작=100으로 맞춰 비교해요. 산 날짜가 달라 <b>참고용</b>이고, 비상장 SpaceX는 제외돼요.'}
   ];
+/*__faqinst*/(function(){try{function pk(e){var n=e.named?e.named():{},a=arguments;for(var i=1;i<a.length;i++){if(n[a[i]])return n[a[i]]}return null}LedgerQA.faqify(FAQ,[{i:0,eng:function(){return QAS},ask:function(){return pk(QAS,'total')},disp:function(){var s=((typeof dashboardData!=='undefined'?dashboardData:null)||{}).summary||{};function f(v){return Math.round(v).toLocaleString('ko-KR')}function sg(v){return (v>=0?'+':'')+f(v)}function pc(v){v=v*(Math.abs(v)<1.5?100:1);return v.toFixed(1)}return '투자원금 '+f(s.endingPrincipal)+'원, 평가금액 '+f(s.marketValue)+'원 — 수익률은?'}},{i:1,eng:function(){return QAS},ask:function(){return pk(QAS,'big')}},{i:2,eng:function(){return QAS},ask:function(){return pk(QAS,'stock','low')}},{i:3,eng:function(){return QAS},ask:function(){return pk(QAS,'real')},disp:function(){var s=((typeof dashboardData!=='undefined'?dashboardData:null)||{}).summary||{};function f(v){return Math.round(v).toLocaleString('ko-KR')}function sg(v){return (v>=0?'+':'')+f(v)}function pc(v){v=v*(Math.abs(v)<1.5?100:1);return v.toFixed(1)}return '실현손익 '+sg(s.realizedProfit)+'원 — 어떤 종목에서 났나요?'}},{i:4,eng:function(){return QAS},ask:function(){return pk(QAS,'ptrend','pmonth')}},{i:5,eng:function(){return QAS},ask:function(){return pk(QAS,'buy','sell')}},{i:6,eng:function(){return QAS},ask:function(){return pk(QAS,'cnt')}},{i:7,eng:function(){return QAS},ask:function(){return pk(QAS,'conc')},disp:function(){var s=((typeof dashboardData!=='undefined'?dashboardData:null)||{}).summary||{};function f(v){return Math.round(v).toLocaleString('ko-KR')}function sg(v){return (v>=0?'+':'')+f(v)}function pc(v){v=v*(Math.abs(v)<1.5?100:1);return v.toFixed(1)}return '1위 종목 비중 '+pc(s.top1Weight)+'%, 상위 3종목 '+pc(s.top3Weight)+'% — 집중도는?'}},{i:8,eng:function(){return QAS},ask:function(){return pk(QAS,'win')},disp:function(){var s=((typeof dashboardData!=='undefined'?dashboardData:null)||{}).summary||{};function f(v){return Math.round(v).toLocaleString('ko-KR')}function sg(v){return (v>=0?'+':'')+f(v)}function pc(v){v=v*(Math.abs(v)<1.5?100:1);return v.toFixed(1)}return '평균 이익 '+f(s.averageWin)+'원, 평균 손실 '+f(Math.abs(s.averageLoss))+'원 — 승률과 손익비는?'}},{i:9,eng:function(){return QAS},ask:function(){return pk(QAS,'pnl')},disp:function(){var s=((typeof dashboardData!=='undefined'?dashboardData:null)||{}).summary||{};function f(v){return Math.round(v).toLocaleString('ko-KR')}function sg(v){return (v>=0?'+':'')+f(v)}function pc(v){v=v*(Math.abs(v)<1.5?100:1);return v.toFixed(1)}return '평가손익 '+sg(s.unrealizedProfit)+'원, 실현손익 '+sg(s.realizedProfit)+'원 — 합산하면?'}}],{html:true});LedgerQA.watch(document.getElementById('cbBody'),'.cb-msg.bot');}catch(e){}})();
   const fab=document.getElementById('cbFab'),panel=document.getElementById('cbPanel'),head=document.getElementById('cbHead'),body=document.getElementById('cbBody'),form=document.getElementById('cbForm'),input=document.getElementById('cbInput');
   if(!fab||!panel)return;
   const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
